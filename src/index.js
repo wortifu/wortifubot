@@ -1372,10 +1372,10 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
     return {};
   }
 
-  function formatExif(tags) {
+  function exifRows(tags) {
     if (!tags || !Object.keys(tags).length) return null;
-    const lines = [];
-    const add = (label, value) => { if (value !== undefined && value !== null && value !== "") lines.push(`${label}: <code>${esc(String(value))}</code>`); };
+    const rows = [];
+    const add = (label, value) => { if (value !== undefined && value !== null && value !== "") rows.push([label, String(value)]); };
     add("📱 Merek", tags["271"]);
     add("📱 Model", tags["272"]);
     add("💾 Software", tags["305"]);
@@ -1391,7 +1391,7 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
     }
     if (tags["exif:37386"]) add("🔭 Focal", Number(tags["exif:37386"]).toFixed(0) + "mm");
     if (tags["gps:2"] !== undefined) add("📍 GPS", (tags["gps:1"] || "") + " " + (tags["gps:3"] || "") + " (koordinat tersimpan)");
-    return lines.length ? lines.join("\n") : null;
+    return rows.length ? rows : null;
   }
 
   const EXIF_TEMPLATE = {
@@ -2551,13 +2551,17 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
         const fileId = docFile ? docFile.file_id : photo[photo.length - 1].file_id;
         const bytes = await downloadTelegramFile(fileId);
         if (!bytes) return reply(chatId, "❌ File tidak bisa diambil dari Telegram.");
-        const formatted = formatExif(parseExif(bytes));
-        return reply(
-          chatId,
-          formatted
-            ? "📷 <b>Metadata EXIF</b>\n\n" + formatted
-            : "📷 Tidak ada EXIF di file ini." + (photo ? "\n<i>Foto biasa EXIF-nya dibuang Telegram — kirim sebagai file/dokumen.</i>" : ""),
-        );
+        const rows = exifRows(parseExif(bytes));
+        if (!rows)
+          return reply(chatId, "📷 Tidak ada EXIF di file ini." + (photo ? "\n<i>Foto biasa EXIF-nya dibuang Telegram — kirim sebagai file/dokumen.</i>" : ""));
+        const html =
+          "<p><b>📷 Metadata EXIF</b></p>" +
+          "<details close><summary>Lihat detail (" + rows.length + " data)</summary>" +
+          '<table border="1"><tr><th>Data</th><th>Isi</th></tr>' +
+          rows.map((r) => "<tr><td>" + esc(r[0]) + "</td><td><code>" + esc(r[1]) + "</code></td></tr>").join("") +
+          "</table></details>";
+        const fallback = "📷 <b>Metadata EXIF</b>\n\n" + rows.map((r) => r[0] + ": <code>" + esc(r[1]) + "</code>").join("\n");
+        return sendRich(chatId, msg.message_id, html, fallback);
       }
       case "/editexif": {
         if (!env.LOGS) return reply(chatId, "⚠️ Edit EXIF butuh KV LOGS.");
