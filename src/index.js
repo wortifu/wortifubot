@@ -3658,12 +3658,31 @@ async function handleFetch(request, env, ctx) {
       if (!env.NOTIFY_SECRET || request.headers.get("x-notify-secret") !== env.NOTIFY_SECRET)
         return jsonResponse({ ok: false, error: "unauthorized" }, 401);
       const payload = await request.json().catch(() => null);
+      const markup = {
+        inline_keyboard: [[{ text: "🚀 Join Muse", url: "https://muse.ai", style: "primary" }]],
+      };
+      if (payload?.edit_markup_message_id) {
+        const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/editMessageReplyMarkup`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            chat_id: -1001925796099,
+            message_id: Number(payload.edit_markup_message_id),
+            reply_markup: markup,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        return jsonResponse(
+          { ok: !!data.ok, message_id: data.result?.message_id || null, error: data.description || null },
+          data.ok ? 200 : 502,
+        );
+      }
       const text = (payload?.text || "").toString().slice(0, 4000);
       if (!text) return jsonResponse({ ok: false, error: "text kosong" }, 400);
       const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chat_id: -1001925796099, text, parse_mode: "HTML" }),
+        body: JSON.stringify({ chat_id: -1001925796099, text, parse_mode: "HTML", reply_markup: markup }),
       });
       const data = await res.json().catch(() => ({}));
       return jsonResponse(
