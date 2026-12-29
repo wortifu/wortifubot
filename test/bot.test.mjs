@@ -455,7 +455,7 @@ test(".afk/.unafk + balasan mention", async () => {
   await handleUpdate(g(".afk lagi di lapangan", { id: 555, first_name: "Budi", username: "budi" }), envAfk, fakeFetch);
   assert.equal(JSON.parse(store.get("afk:555")).reason, "lagi di lapangan");
   await handleUpdate(g("@budi halo", { id: 999, first_name: "Admin" }, { entities: [{ type: "mention", offset: 0, length: 5 }] }), envAfk, fakeFetch);
-  assert.ok(sent.some((b) => /sedang AFK: lagi di lapangan/.test(b.text || "")));
+  assert.ok(sent.some((b) => /sedang <b>AFK<\/b><\/i>\nReason : <i>lagi di lapangan<\/i>/.test(b.text || "")));
   await handleUpdate(g("halo lagi", { id: 555, first_name: "Budi", username: "budi" }), envAfk, fakeFetch);
   assert.ok(!store.has("afk:555"));
   assert.ok(sent.some((b) => /sudah kembali/.test(b.text || "")));
