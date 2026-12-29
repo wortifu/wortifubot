@@ -1,0 +1,26 @@
+name = "wortifubot"
+main = "src/index.js"
+compatibility_date = "2026-12-28"
+workers_dev = true
+
+[vars]
+
+[[kv_namespaces]]
+binding = "LOGS"
+id = "cc1b374a6a554d279fca592546812039"
+
+[[d1_databases]]
+binding = "MIKROTIK_DB"
+database_name = "wortifubot-mikrotik"
+database_id = "e679f123-5f6e-4168-82ab-e78228b88e2a"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Secret diisi lewat dashboard Cloudflare (Settings > Variables and Secrets)
+# atau `wrangler secret put <NAMA>`:
+# - BOT_TOKEN
+# - WEBHOOK_SECRET
+# - ADMIN_PASSWORD
+# - NOTIFY_SECRET
+# - MIKROTIK_SECRET
