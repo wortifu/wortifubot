@@ -925,7 +925,7 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
         await send({
           method: "sendMessage",
           chat_id: msg.chat.id,
-          text: `💤 <b>${esc(data.name)}</b> sedang AFK${data.reason ? ": " + esc(data.reason) : ""} <i>(sejak ${afkDuration(data.ts)} lalu)</i>`,
+          text: `<i><b>${esc(data.name)}</b> sedang <b>AFK</b></i>\nReason : <i>${esc(data.reason || "-")}</i>\n\n<i>Sejak ${afkDuration(data.ts)} lalu</i>`,
           parse_mode: "HTML",
           reply_to_message_id: msg.message_id,
         });
