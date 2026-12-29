@@ -3653,6 +3653,24 @@ async function handleFetch(request, env, ctx) {
       const data = await res.json().catch(() => ({}));
       return jsonResponse({ ok: !!data.ok }, data.ok ? 200 : 502);
     }
+    if (request.method === "POST" && url.pathname === "/post-channel") {
+      // Jalur posting aman: hanya ke channel wortifux, secret wajib.
+      if (!env.NOTIFY_SECRET || request.headers.get("x-notify-secret") !== env.NOTIFY_SECRET)
+        return jsonResponse({ ok: false, error: "unauthorized" }, 401);
+      const payload = await request.json().catch(() => null);
+      const text = (payload?.text || "").toString().slice(0, 4000);
+      if (!text) return jsonResponse({ ok: false, error: "text kosong" }, 400);
+      const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: -1001925796099, text, parse_mode: "HTML" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      return jsonResponse(
+        { ok: !!data.ok, message_id: data.result?.message_id || null, error: data.description || null },
+        data.ok ? 200 : 502,
+      );
+    }
     if (request.method === "POST" && url.pathname === "/mikrotik/push") {
       return handleMikrotikPush(request, env);
     }
