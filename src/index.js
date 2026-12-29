@@ -48,6 +48,7 @@ const COMMANDS = [
   { command: "math", description: "Kuis matematika cepat" },
   { command: "skor", description: "Papan skor game grup" },
   { command: "hangman", description: "Tebak kata hangman" },
+  { command: "feedback", description: "Kirim saran/kritik ke admin" },
   { command: "q", description: "Quote sticker: reply pesan + /q" },
   { command: "exif", description: "Baca EXIF foto (reply file foto)" },
   { command: "editexif", description: "Edit EXIF foto langkah demi langkah" },
@@ -139,7 +140,10 @@ function startKeyboard(owner, expanded = false) {
         { text: "QR Gen", web_app: { url: "https://wortifuapp-qrgen.netlify.app" } },
         { text: "Form Helper", web_app: { url: "https://gleeful-kulfi-ae2585.netlify.app/" } },
       ],
-      [{ text: "📊 Monitor Bot", web_app: { url: "https://wortifubot.wortifu.workers.dev/admin" } }],
+      [
+        { text: "📝 Feedback", callback_data: "feedback" + u, style: "primary" },
+        { text: "📊 Monitor Bot", web_app: { url: "https://wortifubot.wortifu.workers.dev/admin" } },
+      ],
       [{ text: "⬆️ Ringkas", callback_data: "start:collapse" + u }],
     );
   } else {
@@ -1955,6 +1959,12 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
           reply_markup: backKeyboard(owner),
         });
       }
+      if (cb.data === "feedback") {
+        if (env.BOT_TOKEN) await tg("answerCallbackQuery", { callback_query_id: cb.id });
+        if (env.LOGS)
+          await env.LOGS.put("feedback:state:" + cb.from.id, JSON.stringify({ chat_id: chatId }), { expirationTtl: 600 });
+        return reply(chatId, "📝 Masukkan feedback kamu\n\nKetik saran/kritikmu di pesan berikutnya, atau ketik <code>batal</code>.");
+      }
       if (cb.data === "help" || cb.data.startsWith("help:") || cb.data === "about" || cb.data === "status" || cb.data === "admin" || cb.data.startsWith("admin:") || cb.data.startsWith("start:")) {
         if (env.BOT_TOKEN) await tg("answerCallbackQuery", { callback_query_id: cb.id });
         let caption, keyboard;
@@ -2397,6 +2407,32 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
 
     await mentionNotify(msg).catch(() => {});
     await afkCheck(msg).catch(() => {});
+    if (env.LOGS && msg.chat.type === "private" && msg.text && !/^[./!$]/.test(msg.text.trim())) {
+      const fb = await env.LOGS.get("feedback:state:" + msg.from.id, "json").catch(() => null);
+      if (fb) {
+        await env.LOGS.delete("feedback:state:" + msg.from.id);
+        if (/^batal$/i.test(msg.text.trim())) return reply(chatId, "❌ Feedback dibatalkan.");
+        const uname = msg.from.username ? "@" + msg.from.username : msg.from.first_name || "user";
+        let threadId = 12233;
+        if (env.BOT_TOKEN) {
+          const topic = await tg("createForumTopic", {
+            chat_id: -1001521169676,
+            name: (uname + " " + chatId).slice(0, 128),
+          }).catch(() => null);
+          if (topic?.ok && topic.result?.message_thread_id) threadId = topic.result.message_thread_id;
+          await tg("sendMessage", {
+            chat_id: -1001521169676,
+            message_thread_id: threadId,
+            parse_mode: "HTML",
+            text:
+              "📝 <b>Feedback baru</b>\n\n" + esc(msg.text.trim().slice(0, 3000)) +
+              "\n\nDari: " + esc(uname) + " (<code>" + chatId + "</code>)" +
+              '\n\n<a href="tg://user?id=95344878">@wortifu</a> ada feedback baru nih!',
+          }).catch(() => null);
+        }
+        return reply(chatId, "🙏 Terimakasih atas feedbacknya, segala saran diterima.");
+      }
+    }
     if (await gameAnswerCheck(msg).catch(() => false)) return null;
 
     if (env.LOGS && msg.text && !/^[./!$]editexif\b/i.test(msg.text.trim())) {
@@ -2507,6 +2543,11 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
             `Total alamat: <b>${result.total.toLocaleString("id-ID")}</b>\n` +
             `Host usable: <b>${result.usable.toLocaleString("id-ID")}</b>`,
         );
+      }
+      case "/feedback": {
+        if (env.LOGS)
+          await env.LOGS.put("feedback:state:" + msg.from.id, JSON.stringify({ chat_id: chatId }), { expirationTtl: 600 });
+        return reply(chatId, "📝 Masukkan feedback kamu\n\nKetik saran/kritikmu di pesan berikutnya, atau ketik <code>batal</code>.");
       }
       case "/q":
       case "/quotly": {
