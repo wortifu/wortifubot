@@ -3325,6 +3325,21 @@ async function adminStats(env) {
       count: entries.filter((e) => e.ts >= start && e.ts < start + dayMs).length,
     };
   });
+  let kvKeys = 0;
+  if (env.LOGS) {
+    let cursor;
+    for (let page = 0; page < 10; page++) {
+      const listed = await env.LOGS.list({ limit: 1000, cursor });
+      kvKeys += listed.keys.length;
+      if (listed.list_complete) break;
+      cursor = listed.cursor;
+    }
+  }
+  let d1Rows = 0;
+  if (env.MIKROTIK_DB) {
+    const row = await env.MIKROTIK_DB.prepare("SELECT COUNT(*) AS n FROM mikrotik_samples").first().catch(() => null);
+    d1Rows = row?.n || 0;
+  }
   let groups = [];
   if (env.LOGS) {
     const listedGroups = await env.LOGS.list({ prefix: "group:", limit: 1000 });
@@ -3364,6 +3379,8 @@ async function adminStats(env) {
     hourly,
     daily,
     recent: entries.slice(0, 100),
+    kv_keys: kvKeys,
+    d1_rows: d1Rows,
   };
 }
 
@@ -3470,6 +3487,22 @@ input[type=text]:focus{border-bottom:1px solid #C62828!important;box-shadow:0 1p
     </div>
   </div>
 
+  <button onclick="openModal('limitsModal')" class="btn waves-effect waves-light red darken-3 fade-up" style="width:100%;margin-bottom:12px;height:48px;line-height:48px">Limitasi Cloudflare</button>
+  <div id="limitsModal" class="modal">
+    <div class="modal-content">
+      <h4 style="font-size:20px;font-weight:700">Limitasi Cloudflare (Free)</h4>
+      <p class="muted">Kuota per satu akun, reset 00.00 UTC / 07.00 WIB. Angka pemakaian adalah perkiraan dari data bot.</p>
+      <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Layanan</th><th>Batas Gratis</th><th>Pemakaian Bot</th></tr></thead>
+        <tbody id="limitsBody"></tbody>
+      </table>
+      </div>
+      <p class="muted" style="margin-top:10px">Yang paling mungkin tercapai: tulis KV 1.000/hari (log tiap pesan). Kalau tercapai, bot tetap jalan, log berhenti dicatat sampai besok.</p>
+    </div>
+    <div class="modal-footer"><a href="#!" class="modal-close waves-effect waves-red btn-flat">Tutup</a></div>
+  </div>
+
   <section class="card-panel white fade-up">
     <h2><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>Log pengguna terakhir</h2>
     <div class="input-field" style="margin-top:10px">
@@ -3512,6 +3545,22 @@ h0.textContent=d.hourly[0].label;
 rows('cmds',d.top_commands);rows('users',d.top_users);
 gcount.textContent=(d.groups||[]).length;
 document.getElementById('groups').innerHTML=(d.groups||[]).length?d.groups.map(g=>'<div class="rowline"><span>'+(g.title||g.chat_id)+(g.username?' (@'+g.username+')':'')+'<br><small class="muted">'+g.chat_id+' · '+g.type+' · '+g.status+'</small></span><span style="flex-shrink:0">'+new Date(g.updated).toLocaleDateString('id-ID',{timeZone:'Asia/Jakarta'})+'</span></div>').join(''):'<div class="muted" style="padding:8px 0">Belum ada grup tercatat.</div>';
+const pct=(n,m)=>m?Math.min(100,Math.round(n/m*100))+'%':'-';
+const lim=[
+['Worker request','100.000 / hari','±'+d.total_24h+' pesan 24 jam ('+pct(d.total_24h,100000)+')'],
+['Worker CPU','10 ms / request','-'],
+['Subrequest','50 / request','-'],
+['KV baca','100.000 / hari','-'],
+['KV tulis','1.000 / hari','±'+d.total_24h+' log 24 jam ('+pct(d.total_24h,1000)+')'],
+['KV hapus / list','1.000 / hari','-'],
+['KV storage','1 GB',(d.kv_keys??'-')+' key tersimpan'],
+['D1 baca','5 juta baris / hari','-'],
+['D1 tulis','100.000 baris / hari','Mikrotik push 1.440 / hari'],
+['D1 storage','5 GB',(d.d1_rows??'-')+' baris sampel'],
+['Cron trigger','5 / akun','1 dipakai (tiap 5 menit)'],
+['Worker','100 / akun','1 dipakai (wortifubot)'],
+];
+document.getElementById('limitsBody').innerHTML=lim.map(r=>'<tr><td>'+r[0]+'</td><td>'+r[1]+'</td><td>'+r[2]+'</td></tr>').join('');
 recent=d.recent;renderLogs();}
 function toggleTheme(){const dark=document.body.classList.toggle('dark');localStorage.setItem('wortifu-theme',dark?'dark-red':'light');}
 if(localStorage.getItem('wortifu-theme')==='dark-red')document.body.classList.add('dark');
