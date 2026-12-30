@@ -602,11 +602,14 @@ test("fitur admin: maintenance, banuser, toggle, notes, bcat, stats", async () =
 
 test("inline query menyertakan hasil donate QRIS", async () => {
   const empty = await handleUpdate({ inline_query: { id: "i1", query: "", from: { id: 999 } } }, env);
-  assert.equal(empty.results[0].id, "donate");
-  assert.ok(empty.results[0].photo_file_id.startsWith("AgACAgU"));
+  assert.equal(empty.results[0].id, "help");
+  assert.equal(empty.results[1].id, "donate");
+  assert.ok(empty.results[1].photo_file_id.startsWith("AgACAgU"));
   const withText = await handleUpdate({ inline_query: { id: "i2", query: "halo", from: { id: 999 } } }, env);
-  assert.equal(withText.results.length, 2);
-  assert.equal(withText.results[1].id, "donate");
+  assert.equal(withText.results.length, 3);
+  assert.match(withText.results[0].photo_url, /wortifubot\.wortifu\.workers\.dev\/qr\.png/);
+  assert.equal(withText.results[1].id, "text1");
+  assert.equal(withText.results[2].id, "donate");
 });
 
 test("fokres: daftar, klik pelanggan, update periode", async () => {
