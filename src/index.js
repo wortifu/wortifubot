@@ -3031,6 +3031,26 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
         const url =
           "https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=10&data=" +
           encodeURIComponent(rest);
+        if (env.BOT_TOKEN) {
+          // Telegram tidak bisa fetch api.qrserver.com langsung; Worker ambil
+          // gambarnya lalu upload sebagai file.
+          const img = await fetchFn(url).catch(() => null);
+          if (img?.ok) {
+            const form = new FormData();
+            form.append("chat_id", String(chatId));
+            form.append("photo", new Blob([await img.arrayBuffer()], { type: "image/png" }), "qr.png");
+            form.append("caption", "QR untuk:\n<code>" + esc(rest.slice(0, 900)) + "</code>");
+            form.append("parse_mode", "HTML");
+            form.append("reply_parameters", JSON.stringify({ message_id: msg.message_id, allow_sending_without_reply: true }));
+            const sent = await fetchFn(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, {
+              method: "POST",
+              body: form,
+            }).then((r) => r.json()).catch((e) => ({ ok: false, description: String(e) }));
+            if (sent?.ok) return null;
+            return reply(chatId, "❌ QR gagal terkirim: <code>" + esc(sent?.description || "unknown") + "</code>");
+          }
+          return reply(chatId, "❌ Server QR tidak bisa dihubungi, coba lagi sebentar.");
+        }
         return send({
           method: "sendPhoto",
           chat_id: chatId,
