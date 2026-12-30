@@ -3374,8 +3374,9 @@ async function kvGetMany(kv, names) {
     try {
       const res = await kv.get(chunk, "json");
       if (res instanceof Map) out.push(...chunk.map((n) => res.get(n) ?? null));
-      else if (res && typeof res === "object") out.push(...chunk.map((n) => res[n] ?? null));
-      else out.push(...chunk.map(() => null));
+      else if (res && typeof res === "object" && chunk.some((n) => n in res))
+        out.push(...chunk.map((n) => res[n] ?? null));
+      else throw new Error("bulk get tidak didukung");
     } catch {
       out.push(...(await Promise.all(chunk.map((n) => kv.get(n, "json").catch(() => null)))));
     }
