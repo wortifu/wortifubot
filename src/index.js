@@ -3366,16 +3366,31 @@ ${error ? '<div class="err">Password salah, coba lagi.</div>' : ""}
 </form></body></html>`;
 }
 
+async function kvGetMany(kv, names) {
+  // Bulk get: 1 subrequest per 100 key, biar tidak kena limit 50/invocation.
+  const out = [];
+  for (let i = 0; i < names.length; i += 100) {
+    const chunk = names.slice(i, i + 100);
+    try {
+      const res = await kv.get(chunk, "json");
+      if (res instanceof Map) out.push(...chunk.map((n) => res.get(n) ?? null));
+      else if (res && typeof res === "object") out.push(...chunk.map((n) => res[n] ?? null));
+      else out.push(...chunk.map(() => null));
+    } catch {
+      out.push(...(await Promise.all(chunk.map((n) => kv.get(n, "json").catch(() => null)))));
+    }
+  }
+  return out;
+}
+
 async function adminStats(env) {
   const now = Date.now();
   let entries = [];
   if (env.LOGS) {
     let cursor;
-    for (let page = 0; page < 4; page++) {
+    for (let page = 0; page < 2; page++) {
       const listed = await env.LOGS.list({ prefix: "log:", limit: 1000, cursor });
-      const values = await Promise.all(
-        listed.keys.map((k) => env.LOGS.get(k.name, "json").catch(() => null)),
-      );
+      const values = await kvGetMany(env.LOGS, listed.keys.map((k) => k.name));
       entries.push(...values.filter(Boolean));
       if (listed.list_complete) break;
       cursor = listed.cursor;
@@ -3432,11 +3447,7 @@ async function adminStats(env) {
   let groups = [];
   if (env.LOGS) {
     const listedGroups = await env.LOGS.list({ prefix: "group:", limit: 1000 });
-    groups = (
-      await Promise.all(
-        listedGroups.keys.map((k) => env.LOGS.get(k.name, "json").catch(() => null)),
-      )
-    ).filter(Boolean);
+    groups = (await kvGetMany(env.LOGS, listedGroups.keys.map((k) => k.name))).filter(Boolean);
   }
   const seenGroups = new Map(groups.map((g) => [g.chat_id, g]));
   for (const e of entries) {
