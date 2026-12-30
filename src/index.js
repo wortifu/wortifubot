@@ -1880,14 +1880,28 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
           method: "answerInlineQuery",
           inline_query_id: iq.id,
           cache_time: 0,
-          results: [donateResult],
+          results: [
+            {
+              type: "article",
+              id: "help",
+              title: "📝 Ketik teks untuk dibuatkan QR",
+              description: "Contoh: @wortifubot halo dunia",
+              input_message_content: {
+                message_text: "📝 <b>Inline QR wortifubot</b>\n\nKetik <code>@wortifubot teks</code> di chat mana pun untuk membuat QR dari teks itu.",
+                parse_mode: "HTML",
+              },
+            },
+            donateResult,
+          ],
           switch_pm_text: "Ketik teks untuk dibuatkan QR…",
           switch_pm_parameter: "inline",
         });
       }
+      // Telegram gagal fetch api.qrserver.com langsung (kasus /qr 2026-12-30),
+      // jadi inline QR lewat proxy Worker sendiri di /qr.png.
       const qrUrl =
-        "https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=10&data=" +
-        encodeURIComponent(query);
+        "https://wortifubot.wortifu.workers.dev/qr.png?data=" +
+        encodeURIComponent(query.slice(0, 900));
       return send({
         method: "answerInlineQuery",
         inline_query_id: iq.id,
@@ -1902,6 +1916,16 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
             description: "Kirim QR untuk: " + query.slice(0, 60),
             caption: "QR untuk:\n<code>" + esc(query.slice(0, 900)) + "</code>",
             parse_mode: "HTML",
+          },
+          {
+            type: "article",
+            id: "text1",
+            title: "📝 Teks: " + query.slice(0, 60),
+            description: "Kirim teksnya saja, tanpa QR",
+            input_message_content: {
+              message_text: esc(query.slice(0, 4000)),
+              parse_mode: "HTML",
+            },
           },
           donateResult,
         ],
@@ -3696,6 +3720,21 @@ async function handleFetch(request, env, ctx) {
         tspans +
         '<text x="592" y="' + (height - 24) + '" fill="#8D7FA8" font-family="sans-serif" font-size="18" text-anchor="end">@wortifubot</text></svg>';
       return new Response(svg, { headers: { "content-type": "image/svg+xml" } });
+    }
+
+    if (request.method === "GET" && url.pathname === "/qr.png") {
+      // Proxy QR untuk inline query: Telegram fetch dari domain Worker,
+      // bukan api.qrserver.com yang gagal diambil Telegram.
+      const data = (url.searchParams.get("data") || "").slice(0, 900);
+      if (!data) return jsonResponse({ ok: false, error: "data kosong" }, 400);
+      const img = await fetch(
+        "https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=10&data=" +
+          encodeURIComponent(data),
+      ).catch(() => null);
+      if (!img?.ok) return jsonResponse({ ok: false, error: "server QR tidak bisa dihubungi" }, 502);
+      return new Response(img.body, {
+        headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" },
+      });
     }
 
     if (request.method === "GET" && url.pathname === "/") {

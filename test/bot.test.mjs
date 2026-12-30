@@ -114,7 +114,7 @@ test("inline query -> QR photo seperti .qr", async () => {
   );
   assert.equal(out.method, "answerInlineQuery");
   assert.equal(out.results[0].type, "photo");
-  assert.match(out.results[0].photo_url, /create-qr-code\/\?size=512x512&margin=10&data=halo%20dunia/);
+  assert.match(out.results[0].photo_url, /wortifubot\.wortifu\.workers\.dev\/qr\.png\?data=halo%20dunia/);
   const empty = await handleUpdate(
     { update_id: 3, inline_query: { id: "iq2", query: "", from: { id: 999 } } },
     env,
