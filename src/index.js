@@ -2253,28 +2253,45 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
       for (const member of newcomers) {
         const fullname = [member.first_name, member.last_name].filter(Boolean).join(" ");
         const mention = `<a href="tg://user?id=${member.id}">${esc(fullname)}</a>`;
-        await send({
-          method: "sendMessage",
-          chat_id: msg.chat.id,
-          text: (await loadConfig()).welcome
-            ? (await loadConfig()).welcome
-                .replaceAll("{fullname}", mention)
-                .replaceAll("{groupname}", esc(groupName))
-                .replaceAll("{total}", String(total))
-            : `Selamat datang ${mention} di group\n` +
-              `<b>${esc(groupName)}</b>\n` +
-              `total anggota : <b>${total}</b>`,
-          parse_mode: "HTML",
-          reply_markup: {
-            inline_keyboard: [
-              [
-                { text: "📖 Help", callback_data: "help:start:u" + member.id },
-                { text: "📊 Status", callback_data: "status:u" + member.id },
-              ],
-              [{ text: "💝 Donate", callback_data: "donate:u" + member.id, style: "success" }],
+        const welcomeText = (await loadConfig()).welcome
+          ? (await loadConfig()).welcome
+              .replaceAll("{fullname}", mention)
+              .replaceAll("{groupname}", esc(groupName))
+              .replaceAll("{total}", String(total))
+          : `Selamat datang ${mention} di group\n` +
+            `<b>${esc(groupName)}</b>\n` +
+            `total anggota : <b>${total}</b>`;
+        const welcomeKeyboard = {
+          inline_keyboard: [
+            [
+              { text: "📖 Help", callback_data: "help:start:u" + member.id },
+              { text: "📊 Status", callback_data: "status:u" + member.id },
             ],
-          },
-        });
+            [{ text: "💝 Donate", callback_data: "donate:u" + member.id, style: "success" }],
+          ],
+        };
+        // Welcome ephemeral: hanya anggota baru yang lihat, grup tidak spam.
+        // Bot admin bisa kapan saja; kalau gagal, fallback welcome publik.
+        let welcomed = false;
+        if (env.BOT_TOKEN) {
+          const eph = await tg("sendMessage", {
+            chat_id: msg.chat.id,
+            text: welcomeText,
+            parse_mode: "HTML",
+            reply_markup: welcomeKeyboard,
+            ephemeral_message_parameters: { receiver_user_id: member.id },
+          }).catch(() => null);
+          welcomed = !!eph?.ok;
+        }
+        if (!welcomed) {
+          await send({
+            method: "sendMessage",
+            chat_id: msg.chat.id,
+            text: welcomeText,
+            parse_mode: "HTML",
+            reply_markup: welcomeKeyboard,
+          });
+        }
       }
       return null;
     }
