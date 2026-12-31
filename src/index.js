@@ -3196,7 +3196,12 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
           "https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=10&data=" +
           encodeURIComponent(payload);
         if (!env.BOT_TOKEN) return reply(chatId, "⚠️ Fitur QRIS butuh BOT_TOKEN di Worker.");
-        const img = await fetchFn(url).catch(() => null);
+        const frameUrl =
+          "https://wsrv.nl/?url=" +
+          encodeURIComponent("wortifubot.wortifu.workers.dev/qris-frame.svg?amt=" + amount) +
+          "&output=png&w=800";
+        let img = await fetchFn(frameUrl).catch(() => null);
+        if (!img?.ok) img = await fetchFn(url).catch(() => null);
         if (!img?.ok) return reply(chatId, "❌ Server QR tidak bisa dihubungi, coba lagi sebentar.");
         const form = new FormData();
         form.append("chat_id", String(chatId));
@@ -3907,6 +3912,34 @@ async function handleFetch(request, env, ctx) {
       return new Response(img.body, {
         headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" },
       });
+    }
+
+    if (request.method === "GET" && url.pathname === "/qris-frame.svg") {
+      // Frame merah-putih QRIS; payload dari secret, nominal dari query.
+      const amount = Number((url.searchParams.get("amt") || "").replace(/[^0-9]/g, ""));
+      if (!amount || !env.QRIS_PAYLOAD) return jsonResponse({ ok: false, error: "amt/secret kosong" }, 400);
+      let payload;
+      try { payload = qrisDynamic(env.QRIS_PAYLOAD, amount); }
+      catch (e) { return jsonResponse({ ok: false, error: e.message }, 500); }
+      const img = await fetch(
+        "https://api.qrserver.com/v1/create-qr-code/?size=560x560&margin=0&data=" + encodeURIComponent(payload),
+      ).catch(() => null);
+      if (!img?.ok) return jsonResponse({ ok: false, error: "server QR tidak bisa dihubungi" }, 502);
+      const buf = new Uint8Array(await img.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < buf.length; i += 8192) bin += String.fromCharCode(...buf.subarray(i, i + 8192));
+      const b64 = btoa(bin);
+      const rp = "Rp" + amount.toLocaleString("id-ID");
+      const svg =
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="800" height="1060">' +
+        '<rect width="800" height="1060" fill="#FFFFFF"/>' +
+        '<rect width="800" height="150" fill="#C8102E"/>' +
+        '<text x="400" y="102" fill="#FFFFFF" font-family="sans-serif" font-size="72" font-weight="bold" text-anchor="middle">QRIS</text>' +
+        '<text x="400" y="228" fill="#111111" font-family="sans-serif" font-size="44" font-weight="bold" text-anchor="middle">Semampir Indah tbk</text>' +
+        '<image x="120" y="280" width="560" height="560" href="data:image/png;base64,' + b64 + '"/>' +
+        '<text x="400" y="945" fill="#C8102E" font-family="sans-serif" font-size="64" font-weight="bold" text-anchor="middle">' + rp + "</text>" +
+        '<text x="400" y="1005" fill="#666666" font-family="sans-serif" font-size="30" text-anchor="middle">Scan untuk bayar · nominal terkunci</text></svg>';
+      return new Response(svg, { headers: { "content-type": "image/svg+xml", "cache-control": "no-store" } });
     }
 
     if (request.method === "GET" && url.pathname === "/") {
