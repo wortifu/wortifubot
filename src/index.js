@@ -3699,7 +3699,7 @@ input[type=text]:focus{border-bottom:1px solid #C62828!important;box-shadow:0 1p
   <div id="limitsModal" class="modal">
     <div class="modal-content">
       <h4 style="font-size:20px;font-weight:700">Limitasi Cloudflare (Free)</h4>
-      <p class="muted">Kuota per satu akun, reset 00.00 UTC / 07.00 WIB. Angka pemakaian adalah perkiraan dari data bot.</p>
+      <p class="muted">Kuota per satu akun, reset 00.00 UTC / 07.00 WIB. Cloudflare tidak memberi angka pemakaian realtime ke bot, jadi kolom pemakaian adalah perkiraan dari data bot sendiri. Tanda ± artinya estimasi, bukan nol.</p>
       <div style="overflow-x:auto">
       <table>
         <thead><tr><th>Layanan</th><th>Batas Gratis</th><th>Pemakaian Bot</th></tr></thead>
@@ -3756,14 +3756,14 @@ document.getElementById('groups').innerHTML=(d.groups||[]).length?d.groups.map(g
 const pct=(n,m)=>m?Math.min(100,Math.round(n/m*100))+'%':'-';
 const lim=[
 ['Worker request','100.000 / hari','±'+d.total_24h+' pesan 24 jam ('+pct(d.total_24h,100000)+')'],
-['Worker CPU','10 ms / request','-'],
-['Subrequest','50 / request','-'],
-['KV baca','100.000 / hari','-'],
+['Worker CPU','10 ms / request','tidak diukur Cloudflare ke bot'],
+['Subrequest','50 / request','±5-15 / pesan (bulk get)'],
+['KV baca','100.000 / hari','±'+(d.total_24h*3)+' / hari (perkiraan)'],
 ['KV tulis','1.000 / hari','±'+d.total_24h+' log 24 jam ('+pct(d.total_24h,1000)+')'],
-['KV hapus / list','1.000 / hari','-'],
+['KV hapus / list','1.000 / hari','list hanya saat buka monitor'],
 ['KV storage','1 GB',(d.kv_keys??'-')+' key tersimpan'],
-['D1 baca','5 juta baris / hari','-'],
-['D1 tulis','100.000 baris / hari','Mikrotik push 1.440 / hari'],
+['D1 baca','5 juta baris / hari','cek Mikrotik tiap 5 menit'],
+['D1 tulis','100.000 baris / hari',(d.d1_rows??0)+' baris tersimpan'],
 ['D1 storage','5 GB',(d.d1_rows??'-')+' baris sampel'],
 ['Cron trigger','5 / akun','1 dipakai (tiap 5 menit)'],
 ['Worker','100 / akun','1 dipakai (wortifubot)'],
