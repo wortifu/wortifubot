@@ -3190,15 +3190,15 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
         catch (e) { return reply(chatId, "❌ QRIS gagal dibuat: " + esc(e.message)); }
         const rp = "Rp" + amount.toLocaleString("id-ID");
         const caption =
-          "🧾 <b>QRIS Semampir Indah tbk</b>\n" +
-          "Nominal: <b>" + rp + "</b>\n\nScan untuk bayar, nominal sudah terkunci.";
+          "🧾 QRIS Semampir Indah tbk\n" +
+          "Nominal: " + rp;
         const url =
           "https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=10&data=" +
           encodeURIComponent(payload);
         if (!env.BOT_TOKEN) return reply(chatId, "⚠️ Fitur QRIS butuh BOT_TOKEN di Worker.");
         const frameUrl =
           "https://wsrv.nl/?url=" +
-          encodeURIComponent("wortifubot.wortifu.workers.dev/qris-frame.svg?amt=" + amount) +
+          encodeURIComponent("wortifubot.wortifu.workers.dev/qris-frame.svg?amt=" + amount + "&v=2") +
           "&output=png&w=800";
         let img = await fetchFn(frameUrl).catch(() => null);
         if (!img?.ok) img = await fetchFn(url).catch(() => null);
@@ -3932,13 +3932,15 @@ async function handleFetch(request, env, ctx) {
       const rp = "Rp" + amount.toLocaleString("id-ID");
       const svg =
         '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="800" height="1060">' +
-        '<rect width="800" height="1060" fill="#FFFFFF"/>' +
-        '<rect width="800" height="150" fill="#C8102E"/>' +
-        '<text x="400" y="102" fill="#FFFFFF" font-family="sans-serif" font-size="72" font-weight="bold" text-anchor="middle">QRIS</text>' +
-        '<text x="400" y="228" fill="#111111" font-family="sans-serif" font-size="44" font-weight="bold" text-anchor="middle">Semampir Indah tbk</text>' +
-        '<image x="120" y="280" width="560" height="560" href="data:image/png;base64,' + b64 + '"/>' +
-        '<text x="400" y="945" fill="#C8102E" font-family="sans-serif" font-size="64" font-weight="bold" text-anchor="middle">' + rp + "</text>" +
-        '<text x="400" y="1005" fill="#666666" font-family="sans-serif" font-size="30" text-anchor="middle">Scan untuk bayar · nominal terkunci</text></svg>';
+        '<rect width="800" height="1060" fill="#DCE3FF"/>' +
+        '<rect x="10" y="10" width="780" height="1040" fill="none" stroke="#9FC2FF" stroke-width="16"/>' +
+        '<rect x="18" y="18" width="764" height="150" fill="#9FC2FF"/>' +
+        '<text x="400" y="122" fill="#FFF7C0" font-family="sans-serif" font-size="72" font-weight="bold" text-anchor="middle">QRIS</text>' +
+        '<text x="400" y="248" fill="#1E2A5A" font-family="sans-serif" font-size="44" font-weight="bold" text-anchor="middle">Semampir Indah tbk</text>' +
+        '<rect x="100" y="280" width="600" height="600" fill="#FFFFFF"/>' +
+        '<image x="120" y="300" width="560" height="560" href="data:image/png;base64,' + b64 + '"/>' +
+        '<text x="400" y="965" fill="#1E2A5A" font-family="sans-serif" font-size="64" font-weight="bold" text-anchor="middle">' + rp + "</text>" +
+        '<text x="400" y="1018" fill="#4A5A8A" font-family="sans-serif" font-size="30" text-anchor="middle">Scan untuk bayar · nominal terkunci</text></svg>';
       return new Response(svg, { headers: { "content-type": "image/svg+xml", "cache-control": "no-store" } });
     }
 
