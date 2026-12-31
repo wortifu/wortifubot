@@ -28,6 +28,7 @@ const COMMANDS = [
   { command: "help", description: "Daftar command" },
   { command: "qr", description: "Buat QR code: /qr teks" },
   { command: "readqr", description: "Baca QR dari foto: reply foto + /readqr" },
+  { command: "ocr", description: "Baca teks dari foto: reply foto + /ocr" },
   { command: "scc", description: "Instant SCC: /scc ticketid nd" },
   { command: "status", description: "Status bot" },
   { command: "geocode", description: "Alamat dari lokasi / cari tempat: /geocode nama tempat" },
@@ -180,6 +181,60 @@ function helpHtml() {
 
 
 
+// OCR via Google Lens (endpoint tidak resmi, adaptasi gist ayashiiiyo).
+async function lensOcr(fetchFn, blob, filename) {
+  const UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
+  const form = new FormData();
+  form.append("encoded_image", blob, filename);
+  const params = new URLSearchParams({
+    hl: "id", re: "av", vpw: "1903", vph: "953", ep: "gsbubb", st: String(Date.now()),
+  });
+  const up = await fetchFn(`https://lens.google.com/v3/upload?${params}`, {
+    method: "POST",
+    body: form,
+    redirect: "manual",
+    headers: { "user-agent": UA, "accept-language": "id-ID,id;q=0.9,en;q=0.8" },
+  });
+  if (up.status === 403 || up.status === 429)
+    throw new Error(`Lens menolak (HTTP ${up.status}), kemungkinan captcha/rate-limit Google. Coba lagi nanti.`);
+  const location = up.headers.get("location");
+  if (!location) throw new Error(`Lens tidak mengembalikan hasil (HTTP ${up.status}).`);
+  const url = new URL(location);
+  const cookies = (up.headers.getSetCookie?.() || []).map((c) => c.split(";")[0]).join("; ");
+  const p2 = new URLSearchParams({
+    vsrid: url.searchParams.get("vsrid") || "",
+    lsessionid: url.searchParams.get("lsessionid") || "",
+    hl: "id", qf: "CAI%3D", st: String(Date.now()), vpw: "1903", vph: "953", source: "lens",
+  });
+  const qf = await fetchFn(`https://lens.google.com/qfmetadata?${p2}`, {
+    headers: {
+      "user-agent": UA, accept: "*/*", referer: location,
+      ...(cookies ? { cookie: cookies } : {}),
+    },
+  });
+  if (qf.status === 403 || qf.status === 429)
+    throw new Error(`Lens menolak (HTTP ${qf.status}), kemungkinan captcha/rate-limit Google. Coba lagi nanti.`);
+  if (!qf.ok) throw new Error(`Lens error HTTP ${qf.status}.`);
+  const json = JSON.parse((await qf.text()).replace(/^\]\)\}'\n?/, ""));
+  const container =
+    json.find((item) => Array.isArray(item) && item[0] === "fetch_query_formulation_metadata_response") || [];
+  const language = container[2]?.[1] || null;
+  const rawBlocks = container[2]?.[0]?.[0] || [];
+  const wordsIn = (node, out = []) => {
+    if (!Array.isArray(node)) return out;
+    if (Array.isArray(node[0]) && typeof node[1] === "string" && typeof node[2] === "string" && Array.isArray(node[3]?.[0]))
+      out.push(node[1] + node[2]);
+    else node.forEach((child) => wordsIn(child, out));
+    return out;
+  };
+  const text = rawBlocks
+    .map((block) => wordsIn(block).join("").trim())
+    .filter(Boolean)
+    .join("\n");
+  return { text, language };
+}
+
 // ---------- /help: daftar fitur + pagination 4x4 ----------
 const FEATURES = [
   { id: "start", label: "🚀 Start", title: "🚀 /start", desc: "Menampilkan banner, info akunmu, dan menu utama bot (Help, About, Status, Privacy, Donate, Monitor Bot).\n\nContoh: <code>.start</code>" },
@@ -188,6 +243,7 @@ const FEATURES = [
   { id: "exif", label: "📷 EXIF", title: "📷 /exif", desc: "Membaca metadata EXIF foto. Kirim foto sebagai <b>file/dokumen</b> lalu reply dengan <code>.exif</code> (foto biasa EXIF-nya dibuang Telegram)." },
   { id: "editexif", label: "✏️ Edit EXIF", title: "✏️ /editexif", desc: "Menulis ulang EXIF foto: template otomatis, kamu cukup kirim lokasi + waktu HH:MM, lalu foto sebagai file. Ketik <code>batal</code> untuk membatalkan." },
   { id: "readqr", label: "🔍 Read QR", title: "🔍 /readqr", desc: "Membaca isi QR code dari foto. Reply foto yang berisi QR dengan perintah ini.\n\nContoh: reply foto + <code>.readqr</code>" },
+  { id: "ocr", label: "🔤 OCR", title: "🔤 /ocr", desc: "Membaca teks dari foto pakai Google Lens. Reply foto dengan perintah ini, atau kirim foto dengan caption <code>.ocr</code>.\n\nContoh: reply foto + <code>.ocr</code>" },
   { id: "scc", label: "⚡ SCC", title: "⚡ /scc ticketid nd", desc: "Membuat link Instant SCC Telkom dari ticket ID dan nomor ND, lengkap dengan tombol Buka SCC dan Cek TSC Infomedia.\n\nContoh: <code>.scc INC56481248 152610238777</code>" },
   { id: "wa", label: "💬 Template WA", title: "💬 Template WhatsApp", desc: "Kirim nomor HP (08…, +628…, 628…) dan bot membalas tombol WhatsApp instan plus template teknisi IndiHome Kediri: SQM/REGULER, UNSPEK, EDU GARANSI, EDU GAMAS, REPLACE ONT, PSB." },
   { id: "json", label: "🧾 JSON", title: "🧾 /json", desc: "Melihat struktur JSON pesan Telegram. Reply pesan apa pun dengan perintah ini.\n\nContoh: reply pesan + <code>.json</code>" },
@@ -3132,6 +3188,39 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
           chatId,
           "❌ QR code tidak terbaca" + (symbol?.error ? ": " + esc(symbol.error) : "."),
         );
+      }
+      case "/ocr": {
+        const src = msg.photo ? msg : msg.reply_to_message;
+        const photo = src?.photo?.[src.photo.length - 1];
+        const docImg =
+          src?.document && /^image\//.test(src.document.mime_type || "") ? src.document : null;
+        if (!photo && !docImg) {
+          return reply(
+            chatId,
+            "Reply foto dengan perintah <code>.ocr</code>, atau kirim foto dengan caption <code>.ocr</code>.",
+          );
+        }
+        if (!env.BOT_TOKEN) return reply(chatId, "⚠️ Fitur OCR butuh BOT_TOKEN di Worker.");
+        try {
+          const fileRes = await tg("getFile", { file_id: (photo || docImg).file_id });
+          const filePath = fileRes?.result?.file_path;
+          if (!filePath) return reply(chatId, "❌ OCR gagal: foto tidak bisa diambil dari Telegram.");
+          const dl = await fetchFn(
+            "https://api.telegram.org/file/bot" + env.BOT_TOKEN + "/" + filePath,
+          );
+          if (!dl.ok) return reply(chatId, `❌ OCR gagal: unduh foto HTTP ${dl.status}.`);
+          const blob = await dl.blob();
+          const filename = filePath.split("/").pop() || "image.jpg";
+          const { text, language } = await lensOcr(fetchFn, blob, filename);
+          if (!text) return reply(chatId, "🔤 OCR selesai, tapi tidak ada teks yang terbaca di foto itu.");
+          const shown = text.length > 3500 ? text.slice(0, 3500) + "\n…(dipotong)" : text;
+          return reply(
+            chatId,
+            "🔤 <b>Hasil OCR</b>" + (language ? ` (${esc(language)})` : "") + ":\n\n<code>" + esc(shown) + "</code>",
+          );
+        } catch (e) {
+          return reply(chatId, "❌ OCR gagal: " + esc(e.message || String(e)));
+        }
       }
       case "/scc": {
         // .scc <ticketid> <nd> -> Instant SCC (match[1]=ticket, match[2]=nd)
