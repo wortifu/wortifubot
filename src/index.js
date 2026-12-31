@@ -69,6 +69,7 @@ const ADMIN_COMMANDS = [
   ...COMMANDS,
   { command: "mikrotik", description: "Status Mikrotik terakhir (admin)" },
   { command: "fokres", description: "Data pelanggan WiFi (admin)" },
+  { command: "qris", description: "QRIS dinamis: /qris nama nominal (admin)" },
   { command: "bc", description: "Broadcast ke pengguna (admin)" },
   { command: "bcat", description: "Broadcast terjadwal (admin)" },
   { command: "bcqueue", description: "Antrean broadcast (admin)" },
@@ -180,6 +181,26 @@ function helpHtml() {
 }
 
 
+
+// QRIS dinamis dari payload statis (secret QRIS_PAYLOAD, tidak di repo).
+function crc16ccitt(str) {
+  let crc = 0xffff;
+  for (let i = 0; i < str.length; i++) {
+    crc ^= str.charCodeAt(i) << 8;
+    for (let j = 0; j < 8; j++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+  }
+  return crc.toString(16).toUpperCase().padStart(4, "0");
+}
+function qrisDynamic(payload, amount) {
+  let p = payload.trim().replace(/6304[0-9A-Fa-f]{4}$/, "");
+  p = p.replace("010211", "010212");
+  const amt = String(amount);
+  const tag54 = "54" + String(amt.length).padStart(2, "0") + amt;
+  const idx = p.indexOf("5802ID");
+  if (idx < 0) throw new Error("payload QRIS tidak dikenal (tag 58 tidak ditemukan)");
+  p = p.slice(0, idx) + tag54 + p.slice(idx) + "6304";
+  return p + crc16ccitt(p);
+}
 
 // OCR via Google Lens (endpoint tidak resmi, adaptasi gist ayashiiiyo).
 async function lensOcr(fetchFn, blob, filename) {
@@ -3156,6 +3177,44 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
           caption: "QR untuk:\n<code>" + esc(rest.slice(0, 900)) + "</code>",
           parse_mode: "HTML",
         });
+      }
+      case "/qris": {
+        if (!ADMIN_IDS.includes(msg.from?.id)) return reply(chatId, "🚫 Command ini khusus admin.");
+        if (!env.QRIS_PAYLOAD) return reply(chatId, "❌ QRIS belum dikonfigurasi (secret QRIS_PAYLOAD kosong).");
+        const parts = rest.split(/\s+/).filter(Boolean);
+        let name = "";
+        let amountRaw = "";
+        if (parts.length >= 2) { name = parts.slice(0, -1).join(" "); amountRaw = parts[parts.length - 1]; }
+        else if (parts.length === 1) { amountRaw = parts[0]; }
+        const amount = Number(amountRaw.replace(/[^0-9]/g, ""));
+        if (!amount || amount < 1) {
+          return reply(chatId, "Format:\n<code>.qris pslamet 150000</code>\natau <code>.qris 150000</code>");
+        }
+        let payload;
+        try { payload = qrisDynamic(env.QRIS_PAYLOAD, amount); }
+        catch (e) { return reply(chatId, "❌ QRIS gagal dibuat: " + esc(e.message)); }
+        const rp = "Rp" + amount.toLocaleString("id-ID");
+        const caption =
+          "🧾 <b>QRIS Semampir Indah tbk</b>\n" +
+          (name ? "Untuk: <b>" + esc(name) + "</b>\n" : "") +
+          "Nominal: <b>" + rp + "</b>\n\nScan untuk bayar, nominal sudah terkunci.";
+        const url =
+          "https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=10&data=" +
+          encodeURIComponent(payload);
+        if (!env.BOT_TOKEN) return reply(chatId, "⚠️ Fitur QRIS butuh BOT_TOKEN di Worker.");
+        const img = await fetchFn(url).catch(() => null);
+        if (!img?.ok) return reply(chatId, "❌ Server QR tidak bisa dihubungi, coba lagi sebentar.");
+        const form = new FormData();
+        form.append("chat_id", String(chatId));
+        form.append("photo", new Blob([await img.arrayBuffer()], { type: "image/png" }), "qris.png");
+        form.append("caption", caption);
+        form.append("parse_mode", "HTML");
+        form.append("reply_parameters", JSON.stringify({ message_id: msg.message_id, allow_sending_without_reply: true }));
+        const sent = await fetchFn(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, {
+          method: "POST", body: form,
+        }).then((r) => r.json()).catch((e) => ({ ok: false, description: String(e) }));
+        if (sent?.ok) return null;
+        return reply(chatId, "❌ QRIS gagal terkirim: <code>" + esc(sent?.description || "unknown") + "</code>");
       }
       case "/readqr": {
         const replied = msg.reply_to_message;
