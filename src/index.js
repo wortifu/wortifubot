@@ -216,7 +216,8 @@ async function lensOcr(fetchFn, blob, filename) {
   if (qf.status === 403 || qf.status === 429)
     throw new Error(`Lens menolak (HTTP ${qf.status}), kemungkinan captcha/rate-limit Google. Coba lagi nanti.`);
   if (!qf.ok) throw new Error(`Lens error HTTP ${qf.status}.`);
-  const json = JSON.parse((await qf.text()).replace(/^\]\)\}'\n?/, ""));
+  const raw = (await qf.text()).replace(/^\s*\)\]\}'\s*/, "");
+  const json = JSON.parse(raw);
   const container =
     json.find((item) => Array.isArray(item) && item[0] === "fetch_query_formulation_metadata_response") || [];
   const language = container[2]?.[1] || null;
