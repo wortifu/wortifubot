@@ -30,11 +30,13 @@ const COMMANDS = [
   { command: "qr", description: "Buat QR code: /qr teks" },
   { command: "readqr", description: "Baca QR dari foto: reply foto + /readqr" },
   { command: "ocr", description: "Baca teks dari foto: reply foto + /ocr" },
+  { command: "scan", description: "Baca teks dari foto (alias /ocr)" },
   { command: "scc", description: "Instant SCC: /scc ticketid nd" },
   { command: "status", description: "Status bot" },
   { command: "libur", description: "Libur nasional, cuti bersama & long weekend" },
   { command: "geocode", description: "Alamat dari lokasi / cari tempat: /geocode nama tempat" },
   { command: "dns", description: "DNS lookup: /dns domain [tipe]" },
+  { command: "cekdomain", description: "Cek domain: expired, registrar, DNS" },
   { command: "ping", description: "Ping host: /ping host" },
   { command: "subnet", description: "Subnet calculator: /subnet 192.168.1.0/24" },
   { command: "ip", description: "Resolve IP host: /ip host" },
@@ -379,6 +381,28 @@ async function lensOcr(fetchFn, blob, filename) {
   return { text, language };
 }
 
+// OCR via OCR.space API (key dari KV config:ocrspace_key, dipasang lewat /setup-ocr-key).
+async function ocrSpace(fetchFn, blob, filename, apiKey) {
+  if (blob.size > 1024 * 1024)
+    throw new Error("foto " + Math.round(blob.size / 1024) + " KB melebihi batas gratis OCR.space 1 MB. Kirim foto biasa (bukan dokumen) biar terkompresi Telegram.");
+  const form = new FormData();
+  form.append("apikey", apiKey);
+  form.append("file", blob, filename);
+  form.append("OCREngine", "2");
+  form.append("scale", "true");
+  form.append("isTable", "true");
+  const res = await fetchFn("https://api.ocr.space/parse/image", { method: "POST", body: form });
+  const data = await res.json().catch(() => null);
+  if (!data) throw new Error("OCR.space tidak membalas JSON (HTTP " + res.status + ").");
+  if (data.IsErroredOnProcessing) {
+    const msgErr = [].concat(data.ErrorMessage || data.ErrorDetails || "ditolak").join("; ");
+    if (/limit|quota|exceed/i.test(msgErr)) throw new Error("kuota OCR.space habis: " + msgErr);
+    throw new Error("OCR.space menolak: " + msgErr);
+  }
+  const text = (data.ParsedResults || []).map((r) => (r.ParsedText || "").trim()).filter(Boolean).join("\n");
+  return { text, language: null };
+}
+
 // ---------- /help: daftar fitur + pagination 4x4 ----------
 const FEATURES = [
   { id: "start", label: "🚀 Start", title: "🚀 /start", desc: "Menampilkan banner, info akunmu, dan menu utama bot (Help, About, Status, Privacy, Donate, Monitor Bot).\n\nContoh: <code>.start</code>" },
@@ -387,9 +411,9 @@ const FEATURES = [
   { id: "exif", label: "📷 EXIF", title: "📷 /exif", desc: "Membaca metadata EXIF foto. Kirim foto sebagai <b>file/dokumen</b> lalu reply dengan <code>.exif</code> (foto biasa EXIF-nya dibuang Telegram)." },
   { id: "editexif", label: "✏️ Edit EXIF", title: "✏️ /editexif", desc: "Menulis ulang EXIF foto: template otomatis, kamu cukup kirim lokasi + waktu HH:MM, lalu foto sebagai file. Ketik <code>batal</code> untuk membatalkan." },
   { id: "readqr", label: "🔍 Read QR", title: "🔍 /readqr", desc: "Membaca isi QR code dari foto. Reply foto yang berisi QR dengan perintah ini.\n\nContoh: reply foto + <code>.readqr</code>" },
-  { id: "ocr", label: "🔤 OCR", title: "🔤 /ocr", desc: "Membaca teks dari foto pakai Google Lens. Reply foto dengan perintah ini, atau kirim foto dengan caption <code>.ocr</code>.\n\nContoh: reply foto + <code>.ocr</code>" },
+  { id: "ocr", label: "🔤 OCR", title: "🔤 /ocr", desc: "Membaca teks dari foto pakai OCR.space. Reply foto dengan perintah ini, atau kirim foto dengan caption <code>.ocr</code>.\n\nContoh: reply foto + <code>.ocr</code>" },
   { id: "scc", label: "⚡ SCC", title: "⚡ /scc ticketid nd", desc: "Membuat link Instant SCC Telkom dari ticket ID dan nomor ND, lengkap dengan tombol Buka SCC dan Cek TSC Infomedia.\n\nContoh: <code>.scc INC56481248 152610238777</code>" },
-  { id: "wa", label: "💬 Template WA", title: "💬 Template WhatsApp", desc: "Kirim nomor HP (08…, +628…, 628…) dan bot membalas tombol WhatsApp instan plus template teknisi IndiHome Kediri: SQM/REGULER, UNSPEK, EDU GARANSI, EDU GAMAS, REPLACE ONT, PSB." },
+  { id: "wa", label: "💬 Template WA", title: "💬 Template WhatsApp", desc: "Kirim nomor HP (08…, +628…, 628…) dan bot membalas tombol WhatsApp instan plus template teknisi IndiHome Kediri: SQM/REGULER, UNSPEK, EDU GARANSI, EDU GAMAS, REPLACE ONT, PSB, Addon smooa." },
   { id: "json", label: "🧾 JSON", title: "🧾 /json", desc: "Melihat struktur JSON pesan Telegram. Reply pesan apa pun dengan perintah ini.\n\nContoh: reply pesan + <code>.json</code>" },
   { id: "donate", label: "💝 Donate", title: "💝 /donate", desc: "Menampilkan QRIS donasi untuk developer.\n\nContoh: <code>.donate</code>" },
   { id: "status", label: "📊 Status", title: "📊 /status", desc: "Menampilkan status bot: online, versi, platform, uptime, dan waktu server.\n\nContoh: <code>.status</code>" },
@@ -572,6 +596,67 @@ function statusText() {
   );
 }
 
+let rdapBootstrap = null;
+async function rdapLookup(domain) {
+  const tld = domain.split(".").pop().toLowerCase();
+  if (!rdapBootstrap) {
+    const res = await fetch("https://data.iana.org/rdap/dns.json");
+    const data = await res.json();
+    rdapBootstrap = {};
+    for (const [tlds, urls] of data.services || [])
+      for (const t of tlds) rdapBootstrap[t.toLowerCase()] = urls[0];
+  }
+  const base = rdapBootstrap[tld];
+  if (!base) return null;
+  const res = await fetch(base.replace(/\/$/, "") + "/domain/" + encodeURIComponent(domain), {
+    headers: { accept: "application/rdap+json" },
+  });
+  if (!res.ok) return null;
+  return res.json().catch(() => null);
+}
+
+async function cfUsageData(env) {
+  if (!env.LOGS) return null;
+  const token = await env.LOGS.get("config:cf_token").catch(() => null);
+  if (!token) return null;
+  const since = new Date(Date.now() - 86400000).toISOString();
+  const query = "query($a:String!,$s:Time!){viewer{accounts(filter:{accountTag:$a}){" +
+    "workersInvocationsAdaptive(limit:100,filter:{datetime_geq:$s}){sum{requests}}" +
+    "kvOperationsAdaptiveGroups(limit:100,filter:{datetime_geq:$s}){sum{requests} dimensions{actionType}}" +
+    "d1AnalyticsAdaptiveGroups(limit:100,filter:{datetime_geq:$s}){sum{rowsRead rowsWritten}}}}}";
+  try {
+    const res = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ query, variables: { a: "aa2df8b9bdd73b2a42a704b4fa81d6b9", s: since } }),
+    });
+    const data = await res.json().catch(() => ({}));
+    const acc = data?.data?.viewer?.accounts?.[0];
+    if (!acc) throw new Error(data?.errors?.[0]?.message || "HTTP " + res.status);
+    const workers = (acc.workersInvocationsAdaptive || []).reduce((n, x) => n + (x.sum?.requests || 0), 0);
+    const kv = {};
+    for (const x of acc.kvOperationsAdaptiveGroups || []) kv[x.dimensions.actionType] = (kv[x.dimensions.actionType] || 0) + (x.sum?.requests || 0);
+    const d1 = (acc.d1AnalyticsAdaptiveGroups || [])[0]?.sum || {};
+    return { workers, kv_read: kv.read || 0, kv_write: kv.write || 0, kv_list: kv.list || 0, kv_delete: kv.delete || 0, d1_read: d1.rowsRead || 0, d1_write: d1.rowsWritten || 0 };
+  } catch (e) {
+    return { error: String(e?.message || e).slice(0, 150) };
+  }
+}
+
+async function cfUsageText(env) {
+  const u = await cfUsageData(env);
+  if (!u) return "\n\n☁️ <i>Limit Cloudflare: token API belum dipasang.</i>";
+  if (u.error) return "\n\n☁️ Limit Cloudflare gagal diambil: <code>" + esc(u.error) + "</code>";
+  const fmt = (n) => Number(n || 0).toLocaleString("id-ID");
+  return "\n\n☁️ <b>Limit Cloudflare (24 jam)</b>\n" +
+    "• Worker request: <b>" + fmt(u.workers) + "</b> / 100.000\n" +
+    "• KV write: <b>" + fmt(u.kv_write) + "</b> / 1.000\n" +
+    "• KV read: <b>" + fmt(u.kv_read) + "</b> / 100.000\n" +
+    "• KV list: <b>" + fmt(u.kv_list) + "</b> / 1.000\n" +
+    "• D1 rows read: <b>" + fmt(u.d1_read) + "</b> / 5.000.000\n" +
+    "• D1 rows written: <b>" + fmt(u.d1_write) + "</b> / 100.000";
+}
+
 function backKeyboard(owner) {
   const u = owner ? ":u" + owner : "";
   return { inline_keyboard: [[{ text: "⬅️ Kembali", callback_data: "back_to_start" + u }]] };
@@ -639,6 +724,8 @@ const TPL = {
     'Mohon konfirmasi apakah Bapak/Ibu sedang berada di rumah ?\n\n' +
     'Jika berkenan, mohon dapat *share lokasi rumah* serta *mengirimkan foto tampak depan rumah* agar kami lebih mudah menemukan alamat pemasangan.\n' +
     'Terima kasih atas bantuan dan kerjasamanya.',
+  addonSmooa:
+    'Selamat pagi/siang Bapak/Ibu, saya teknisi IndiHome. Kami ingin menanyakan terkait permintaan addon Smooa pada layanan Bapak/Ibu, apakah benar Bapak/Ibu mengajukan permintaan tersebut? Mohon konfirmasinya. Terima kasih 🙏',
 };
 
 function btn(label, url, style = "primary") {
@@ -656,16 +743,19 @@ ${btnRow(btn('<tg-emoji emoji-id="5176994746412827295">✉️</tg-emoji> ' + dis
 
 <details close><summary>atau pilih template berikut</summary>
 ${btnRow(
-    btn('<tg-emoji emoji-id="5974506040828366250"></tg-emoji> SQM/REGULER', waLink(phone, TPL.sqm), "secondary"),
-    btn('<tg-emoji emoji-id="5974506040828366250"></tg-emoji> UNSPEK', waLink(phone, TPL.unspek), "secondary"),
+    btn('SQM/REGULER', waLink(phone, TPL.sqm), "secondary"),
+    btn('UNSPEK', waLink(phone, TPL.unspek), "secondary"),
 )}
 ${btnRow(
-    btn('<tg-emoji emoji-id="5974506040828366250"></tg-emoji> EDU GARANSI', waLink(phone, TPL.eduGaransi), "secondary"),
-    btn('<tg-emoji emoji-id="5974506040828366250"></tg-emoji> EDU GAMAS', waLink(phone, TPL.eduGamas), "secondary"),
+    btn('EDU GARANSI', waLink(phone, TPL.eduGaransi), "secondary"),
+    btn('EDU GAMAS', waLink(phone, TPL.eduGamas), "secondary"),
 )}
 ${btnRow(
-    btn('<tg-emoji emoji-id="5974506040828366250"></tg-emoji> REPLACE ONT', waLink(phone, TPL.replaceOnt), "secondary"),
-    btn('<tg-emoji emoji-id="5974506040828366250"></tg-emoji> PSB', waLink(phone, TPL.psb), "secondary"),
+    btn('REPLACE ONT', waLink(phone, TPL.replaceOnt), "secondary"),
+    btn('PSB', waLink(phone, TPL.psb), "secondary"),
+)}
+${btnRow(
+    btn('Addon smooa', waLink(phone, TPL.addonSmooa), "secondary"),
 )}
 </details>
 `;
@@ -691,6 +781,9 @@ function waFallbackPayload(chatId, phone, display) {
         [
           { text: "REPLACE ONT", style: "primary", url: waLink(phone, TPL.replaceOnt) },
           { text: "PSB", style: "primary", url: waLink(phone, TPL.psb) },
+        ],
+        [
+          { text: "Addon smooa", style: "primary", url: waLink(phone, TPL.addonSmooa) },
         ],
       ],
     },
@@ -2285,7 +2378,7 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
           keyboard = backKeyboard(owner);
         }
         else if (cb.data === "about") { caption = aboutText(); keyboard = backKeyboard(owner); }
-        else { caption = statusText(); keyboard = backKeyboard(owner); }
+        else { caption = statusText() + (await cfUsageText(env)); keyboard = backKeyboard(owner); }
         if (env.BOT_TOKEN && cb.message?.photo) {
           const edited = await tg("editMessageCaption", {
             chat_id: chatId,
@@ -2748,12 +2841,58 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
         catch (e) { return reply(chatId, "❌ Gagal ambil data kalender: <code>" + esc(String(e?.message || e).slice(0, 200)) + "</code>"); }
       }
       case "/status":
-        return reply(chatId, statusText());
+        return reply(chatId, statusText() + (await cfUsageText(env)));
       case "/geocode": {
         if (!rest)
           return reply(chatId, "📍 <b>Geocode</b>\n\nCara pakai:\n1. Kirim lokasi (tombol 📎 → Location) → bot membalas alamat lengkapnya\n2. Cari tempat: <code>.geocode alun-alun kediri</code> → bot mengirim titik lokasinya");
         return geocodeSearch(msg, rest);
       }
+      case "/cekdomain": {
+        const domain = (args[0] || "").replace(/^https?:\/\//, "").split("/")[0].toLowerCase();
+        if (!domain || !domain.includes("."))
+          return reply(chatId, "Format: <code>.cekdomain wortifu.indo.dev</code>");
+        const [rdap, a, aaaa, mx, ns] = await Promise.all([
+          rdapLookup(domain).catch(() => null),
+          doh(domain, "A").catch(() => ({})),
+          doh(domain, "AAAA").catch(() => ({})),
+          doh(domain, "MX").catch(() => ({})),
+          doh(domain, "NS").catch(() => ({})),
+        ]);
+        const rows = [];
+        if (rdap) {
+          const events = Object.fromEntries((rdap.events || []).map((e) => [e.eventAction, e.eventDate]));
+          const fmtD = (iso) => iso ? new Date(iso).toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta", day: "numeric", month: "long", year: "numeric" }) : "-";
+          if (events.registration) rows.push(["Terdaftar", fmtD(events.registration)]);
+          if (events.expiration) {
+            const days = Math.ceil((new Date(events.expiration) - Date.now()) / 86400000);
+            rows.push(["Expired", fmtD(events.expiration) + " (" + days + " hari lagi)"]);
+          }
+          if (events["last changed"]) rows.push(["Terakhir diubah", fmtD(events["last changed"])]);
+          const registrar = (rdap.entities || []).find((e) => (e.roles || []).includes("registrar"));
+          const regName = registrar?.vcardArray?.[1]?.find((v) => v[0] === "fn")?.[3];
+          if (regName) rows.push(["Registrar", regName]);
+          if (rdap.status?.length) rows.push(["Status", rdap.status.join(", ")]);
+        } else {
+          rows.push(["RDAP", "tidak ada data (mungkin subdomain)"]);
+        }
+        const t0 = Date.now();
+        try {
+          const httpRes = await fetch("https://" + domain + "/", { redirect: "manual", headers: { "user-agent": "wortifubot/1.0" } });
+          rows.push(["HTTPS", httpRes.status + " " + httpRes.statusText + " · " + (Date.now() - t0) + " ms" + (httpRes.headers.get("server") ? " · " + httpRes.headers.get("server") : "")]);
+        } catch (e) {
+          rows.push(["HTTPS", "gagal: " + String(e?.message || e).slice(0, 80)]);
+        }
+        const rec = (d) => (d.Answer || []).map((x) => x.data.replace(/\.$/, "")).join(", ");
+        if (rec(a)) rows.push(["A", rec(a)]);
+        if (rec(aaaa)) rows.push(["AAAA", rec(aaaa)]);
+        if (rec(mx)) rows.push(["MX", rec(mx)]);
+        if (rec(ns)) rows.push(["NS", rec(ns)]);
+        const table = "<table border=\"1\">" + rows.map((r) => "<tr><td><b>" + esc(r[0]) + "</b></td><td>" + esc(r[1]) + "</td></tr>").join("") + "</table>";
+        return sendRich(chatId, msg.message_id,
+          "<p>🌐 <b>Cek Domain " + esc(domain) + "</b></p>" + table,
+          "🌐 <b>Cek Domain " + esc(domain) + "</b>\n\n" + rows.map((r) => "• <b>" + esc(r[0]) + ":</b> " + esc(r[1])).join("\n"));
+      }
+
       case "/dns": {
         const domain = (args[0] || "").replace(/^https?:\/\//, "").split("/")[0];
         const type = (args[1] || "A").toUpperCase();
@@ -3404,7 +3543,8 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
           "❌ QR code tidak terbaca" + (symbol?.error ? ": " + esc(symbol.error) : "."),
         );
       }
-      case "/ocr": {
+      case "/ocr":
+      case "/scan": {
         const src = msg.photo ? msg : msg.reply_to_message;
         const photo = src?.photo?.[src.photo.length - 1];
         const docImg =
@@ -3426,7 +3566,10 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
           if (!dl.ok) return reply(chatId, `❌ OCR gagal: unduh foto HTTP ${dl.status}.`);
           const blob = await dl.blob();
           const filename = filePath.split("/").pop() || "image.jpg";
-          const { text, language } = await lensOcr(fetchFn, blob, filename);
+          const ocrKey = env.LOGS ? await env.LOGS.get("config:ocrspace_key").catch(() => null) : null;
+          const { text, language } = ocrKey
+            ? await ocrSpace(fetchFn, blob, filename, ocrKey)
+            : await lensOcr(fetchFn, blob, filename);
           if (!text) return reply(chatId, "🔤 OCR selesai, tapi tidak ada teks yang terbaca di foto itu.");
           const shown = text.length > 3500 ? text.slice(0, 3500) + "\n…(dipotong)" : text;
           return reply(
@@ -3522,6 +3665,9 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
           rows.push([
             { text: "REPLACE ONT", style: "primary", url: waLink(phone, TPL.replaceOnt) },
             { text: "PSB", style: "primary", url: waLink(phone, TPL.psb) },
+          ]);
+          rows.push([
+            { text: "Addon smooa", style: "primary", url: waLink(phone, TPL.addonSmooa) },
           ]);
         }
         return reply(
@@ -3667,16 +3813,16 @@ function loginHtml(error) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wortifubot Monitor — Login</title>
 <style>
-body{margin:0;font-family:system-ui,sans-serif;background:#0F1C38;color:#f4f4f4;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px}
-.card{background:#0B4352;border-radius:20px;padding:28px;width:100%;max-width:360px}
-h1{font-size:22px;margin:0 0 6px}.sub{color:#9fb0cc;margin-bottom:18px}
-input{width:100%;box-sizing:border-box;padding:12px;border-radius:12px;border:1px solid #ffffff2a;background:#0F1C38;color:#f4f4f4;margin-bottom:12px;font-size:16px}
-button{width:100%;padding:12px;border:0;border-radius:12px;background:linear-gradient(90deg,#157A7A,#FA932C);color:#fff;font-size:16px;font-weight:700;cursor:pointer}
-.ic{width:24px;height:24px;vertical-align:-5px;color:#FA932C}
+body{margin:0;font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px}
+.card{background:#161b22;border:1px solid #30363d;border-radius:6px;padding:28px;width:100%;max-width:360px}
+h1{font-size:22px;margin:0 0 6px}.sub{color:#8b949e;margin-bottom:18px}
+input{width:100%;box-sizing:border-box;padding:12px;border-radius:12px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;margin-bottom:12px;font-size:16px}
+button{width:100%;padding:12px;border:0;border-radius:6px;background:#238636;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+.ic{width:24px;height:24px;vertical-align:-5px;color:#e6edf3}
 @keyframes fadeUp{from{opacity:0;transform:translateY(16px) scale(.98)}to{opacity:1;transform:none}}
 .card{animation:fadeUp .55s ease both}
 button{transition:transform .2s ease,filter .2s ease}button:hover{transform:translateY(-1px);filter:brightness(1.08)}
-.err{background:#5c2430;color:#ffb3c1;padding:10px 12px;border-radius:10px;margin-bottom:12px;font-size:14px}
+.err{background:#490202;color:#ffa198;border:1px solid #f85149;padding:10px 12px;border-radius:10px;margin-bottom:12px;font-size:14px}
 </style></head><body>
 <form class="card" method="POST" action="/admin/login">
 <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4"/><circle cx="12" cy="4" r="1"/><circle cx="9" cy="14" r="1" fill="currentColor"/><circle cx="15" cy="14" r="1" fill="currentColor"/></svg> Wortifubot Monitor</h1>
@@ -3803,6 +3949,7 @@ async function adminStats(env) {
     recent: entries.slice(0, 100),
     kv_keys: kvKeys,
     d1_rows: d1Rows,
+    cf: await cfUsageData(env).catch(() => null),
   };
 }
 
@@ -3814,22 +3961,28 @@ function adminHtml() {
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/css/materialize.min.css">
 <style>
 body{background:#FFF5F5;font-family:system-ui,sans-serif;color:#3B0A0A;transition:background .3s ease,color .3s ease}
-body.dark{background:#1A0505;color:#FBE9E9}
-body.dark .card-panel{background:#2B0D0D!important;color:#FBE9E9;box-shadow:0 2px 10px rgba(0,0,0,.45)}
-body.dark .muted{color:#D8A7A7}
-body.dark .rowline{border-bottom-color:#4A1A1A}
-body.dark th,body.dark td{border-color:#5C2222}
-body.dark input[type=text]{color:#FBE9E9}
-body.dark .modal{background:#2B0D0D;color:#FBE9E9}
-body.dark .modal-footer{background:#2B0D0D}
-body.dark .modal-footer .btn-flat{color:#EF9A9A}
+body.dark{background:#0d1117;color:#e6edf3}
+body.dark .card-panel{background:#161b22!important;color:#e6edf3;border:1px solid #30363d;box-shadow:none}
+body.dark .muted{color:#8b949e}
+body.dark .rowline{border-bottom-color:#21262d}
+body.dark th,body.dark td{border-color:#30363d}
+body.dark input[type=text]{color:#e6edf3;background:#0d1117;border:1px solid #30363d;padding:0 10px;box-sizing:border-box}
+body.dark .modal{background:#161b22;color:#e6edf3;border:1px solid #30363d}
+body.dark .modal-footer{background:#161b22;border-top:1px solid #30363d}
+body.dark .modal-footer .btn-flat{color:#58a6ff}
+body.dark .btn,body.dark .btn-small{background:#238636!important;color:#fff!important;border:1px solid rgba(240,246,252,.1)}
+body.dark .btn:disabled,body.dark .btn-small:disabled{background:#21262d!important;color:#8b949e!important}
+body.dark .bar{background:linear-gradient(180deg,#3fb950,#238636)}
+body.dark code{background:rgba(110,118,129,.4);color:#e6edf3;padding:1px 5px}
+body.dark a{color:#58a6ff}
+body.dark .dot{background:#3fb950!important}
 main{max-width:480px;margin:0 auto;padding:16px}
 .app-header{background:#FFEBEE;background:linear-gradient(98deg, rgba(255,235,238,1) 0%, rgba(255,205,210,1) 90%);padding:18px 16px 14px;margin-bottom:14px;color:#7F1010;box-shadow:0 4px 16px rgba(183,28,28,.15);position:sticky;top:0;z-index:50}
-body.dark .app-header{background-image:linear-gradient(to top, #1A0505 0%, #2B0D0D 100%);color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+body.dark .app-header{background:#010409;background-image:none;color:#e6edf3;border-bottom:1px solid #30363d;box-shadow:none}
 .app-header .ic{color:#C62828}
 body.dark .app-header .ic{color:#fff}
 .app-header #meta{color:#8D5A5A!important}
-body.dark .app-header #meta{color:#FFCDD2!important}
+body.dark .app-header #meta{color:#8b949e!important}
 .card-panel{border-radius:0;padding:16px;margin:0 0 12px;box-shadow:0 2px 10px rgba(183,28,28,.10)}
 @keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 @keyframes growBar{from{transform:scaleY(0)}to{transform:scaleY(1)}}
@@ -3913,7 +4066,7 @@ input[type=text]:focus{border-bottom:1px solid #C62828!important;box-shadow:0 1p
   <div id="limitsModal" class="modal">
     <div class="modal-content">
       <h4 style="font-size:20px;font-weight:700">Limitasi Cloudflare (Free)</h4>
-      <p class="muted">Kuota per satu akun, reset 00.00 UTC / 07.00 WIB. Cloudflare tidak memberi angka pemakaian realtime ke bot, jadi kolom pemakaian adalah perkiraan dari data bot sendiri. Tanda ± artinya estimasi, bukan nol.</p>
+      <p class="muted">Kuota per satu akun, reset 00.00 UTC / 07.00 WIB. Angka pemakaian asli dari API Cloudflare (24 jam terakhir, kedua bot). Baris bertanda ± masih perkiraan.</p>
       <div style="overflow-x:auto">
       <table>
         <thead><tr><th>Layanan</th><th>Batas Gratis</th><th>Pemakaian Bot</th></tr></thead>
@@ -3968,24 +4121,30 @@ rows('cmds',d.top_commands);rows('users',d.top_users);
 gcount.textContent=(d.groups||[]).length;
 document.getElementById('groups').innerHTML=(d.groups||[]).length?d.groups.map(g=>'<div class="rowline"><span>'+(g.title||g.chat_id)+(g.username?' (@'+g.username+')':'')+'<br><small class="muted">'+g.chat_id+' · '+g.type+' · '+g.status+'</small></span><span style="flex-shrink:0">'+new Date(g.updated).toLocaleDateString('id-ID',{timeZone:'Asia/Jakarta'})+'</span></div>').join(''):'<div class="muted" style="padding:8px 0">Belum ada grup tercatat.</div>';
 const pct=(n,m)=>m?Math.min(100,Math.round(n/m*100))+'%':'-';
-const lim=[
-['Worker request','100.000 / hari','±'+d.total_24h+' pesan 24 jam ('+pct(d.total_24h,100000)+')'],
-['Worker CPU','10 ms / request','tidak diukur Cloudflare ke bot'],
+const cf=d.cf&&!d.cf.error?d.cf:null;const fmt=n=>Number(n||0).toLocaleString('id-ID');
+const lim=cf?[
+['Worker request','100.000 / hari',fmt(cf.workers)+' ('+pct(cf.workers,100000)+')'],
+['Worker CPU','10 ms / request','tidak diukur ke bot'],
 ['Subrequest','50 / request','±5-15 / pesan (bulk get)'],
-['KV baca','100.000 / hari','±'+(d.total_24h*3)+' / hari (perkiraan)'],
-['KV tulis','1.000 / hari','±'+d.total_24h+' log 24 jam ('+pct(d.total_24h,1000)+')'],
-['KV hapus / list','1.000 / hari','list hanya saat buka monitor'],
+['KV baca','100.000 / hari',fmt(cf.kv_read)+' ('+pct(cf.kv_read,100000)+')'],
+['KV tulis','1.000 / hari',fmt(cf.kv_write)+' ('+pct(cf.kv_write,1000)+')'],
+['KV list','1.000 / hari',fmt(cf.kv_list)+' ('+pct(cf.kv_list,1000)+')'],
+['KV hapus','1.000 / hari',fmt(cf.kv_delete)],
 ['KV storage','1 GB',(d.kv_keys??'-')+' key tersimpan'],
-['D1 baca','5 juta baris / hari','cek Mikrotik tiap 5 menit'],
-['D1 tulis','100.000 baris / hari',(d.d1_rows??0)+' baris tersimpan'],
+['D1 baca','5 juta baris / hari',fmt(cf.d1_read)+' baris'],
+['D1 tulis','100.000 baris / hari',fmt(cf.d1_write)+' baris'],
 ['D1 storage','5 GB',(d.d1_rows??'-')+' baris sampel'],
 ['Cron trigger','5 / akun','1 dipakai (tiap 5 menit)'],
-['Worker','100 / akun','1 dipakai (wortifubot)'],
+['Worker','100 / akun','2 dipakai (wortifubot + odpkediribot)'],
+]:[
+['Worker request','100.000 / hari','±'+d.total_24h+' pesan 24 jam ('+pct(d.total_24h,100000)+')'],
+['KV tulis','1.000 / hari','±'+d.total_24h+' log 24 jam ('+pct(d.total_24h,1000)+')'],
+['Catatan','-','token API belum terbaca, angka perkiraan'],
 ];
 document.getElementById('limitsBody').innerHTML=lim.map(r=>'<tr><td>'+r[0]+'</td><td>'+r[1]+'</td><td>'+r[2]+'</td></tr>').join('');
 recent=d.recent;renderLogs();}
-function toggleTheme(){const dark=document.body.classList.toggle('dark');localStorage.setItem('wortifu-theme',dark?'dark-red':'light');}
-if(localStorage.getItem('wortifu-theme')==='dark-red')document.body.classList.add('dark');
+function toggleTheme(){const dark=document.body.classList.toggle('dark');localStorage.setItem('wortifu-theme',dark?'github-dark':'light');}
+if(localStorage.getItem('wortifu-theme')==='github-dark'||localStorage.getItem('wortifu-theme')==='dark-red')document.body.classList.add('dark');
 function openModal(id){M.Modal.getInstance(document.getElementById(id)).open();}
 function openUsers(){openModal('usersModal');}
 document.addEventListener('DOMContentLoaded',function(){M.Modal.init(document.querySelectorAll('.modal'));});
@@ -4053,6 +4212,32 @@ async function handleFetch(request, env, ctx) {
         tspans +
         '<text x="592" y="' + (height - 24) + '" fill="#8D7FA8" font-family="sans-serif" font-size="18" text-anchor="end">@wortifubot</text></svg>';
       return new Response(svg, { headers: { "content-type": "image/svg+xml" } });
+    }
+
+    if (url.pathname === "/setup-ocr-key") {
+      if (!env.WEBHOOK_SECRET || url.searchParams.get("key") !== env.WEBHOOK_SECRET)
+        return new Response("unauthorized", { status: 401 });
+      if (request.method === "POST") {
+        const form = await request.formData().catch(() => null);
+        const token = (form?.get("token") || "").toString().trim();
+        if (!token) return new Response("key kosong", { status: 400 });
+        await env.LOGS.put("config:ocrspace_key", token);
+        return new Response("API key OCR.space tersimpan. Coba .ocr di bot.", { headers: { "content-type": "text/plain; charset=utf-8" } });
+      }
+      return new Response('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>API Key OCR.space</title><body style="font-family:sans-serif;padding:20px;background:#0d1117;color:#e6edf3"><h3>Pasang API Key OCR.space</h3><form method="post"><input name="token" type="password" placeholder="API key" style="width:100%;padding:12px" autocomplete="off"><br><br><button style="padding:12px 20px;background:#238636;color:#fff;border:0">Simpan</button></form></body>', { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+
+    if (url.pathname === "/setup-cf-token") {
+      if (!env.WEBHOOK_SECRET || url.searchParams.get("key") !== env.WEBHOOK_SECRET)
+        return new Response("unauthorized", { status: 401 });
+      if (request.method === "POST") {
+        const form = await request.formData().catch(() => null);
+        const token = (form?.get("token") || "").toString().trim();
+        if (!token) return new Response("token kosong", { status: 400 });
+        await env.LOGS.put("config:cf_token", token);
+        return new Response("Token Cloudflare tersimpan. Coba tombol Status di bot.", { headers: { "content-type": "text/plain; charset=utf-8" } });
+      }
+      return new Response('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Cloudflare</title><body style="font-family:sans-serif;padding:20px"><h3>Pasang Token API Cloudflare (read-only)</h3><form method="post"><input name="token" type="password" placeholder="Token API" style="width:100%;padding:12px" autocomplete="off"><br><br><button style="padding:12px 20px">Simpan</button></form></body>', { headers: { "content-type": "text/html; charset=utf-8" } });
     }
 
     if (request.method === "GET" && url.pathname === "/banner.jpg") {
@@ -4217,7 +4402,7 @@ async function handleFetch(request, env, ctx) {
       if (!(await checkAdmin(request, env))) {
         if (url.pathname === "/admin/api") return jsonResponse({ ok: false, error: "unauthorized" }, 401);
         return new Response(loginHtml(false), {
-          headers: { "content-type": "text/html; charset=utf-8" },
+          headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
         });
       }
       if (url.pathname === "/admin/api") return jsonResponse(await adminStats(env));
