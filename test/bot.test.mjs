@@ -32,10 +32,10 @@ const cb = (data) => ({
 test("/start banner + user info + tombol web_app, prefix . ! $", async () => {
   for (const input of ["/start", ".start", "!start", "$start"]) {
     const out = await handleUpdate(msg(input), env);
-    assert.equal(out.method, "sendPhoto");
-    assert.match(out.caption, /W E L C O M E/);
-    assert.match(out.caption, /blockquote expandable/);
-    assert.doesNotMatch(out.caption, /Username/);
+    assert.equal(out.method, "sendMessage");
+    assert.match(out.text, /W E L C O M E/);
+    assert.match(out.text, /blockquote expandable/);
+    assert.doesNotMatch(out.text, /Username/);
     assert.equal(out.reply_markup.inline_keyboard[0][0].callback_data, "help:start:u999");
     assert.equal(out.reply_markup.inline_keyboard[0][1].callback_data, "about:u999");
     assert.equal(out.reply_markup.inline_keyboard[0][2].callback_data, "status:u999");
