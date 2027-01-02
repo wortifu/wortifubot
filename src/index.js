@@ -37,6 +37,7 @@ const COMMANDS = [
   { command: "geocode", description: "Alamat dari lokasi / cari tempat: /geocode nama tempat" },
   { command: "dns", description: "DNS lookup: /dns domain [tipe]" },
   { command: "cekdomain", description: "Cek domain: expired, registrar, DNS" },
+  { command: "cekgempa", description: "Gempa terbaru BMKG" },
   { command: "ping", description: "Ping host: /ping host" },
   { command: "subnet", description: "Subnet calculator: /subnet 192.168.1.0/24" },
   { command: "ip", description: "Resolve IP host: /ip host" },
@@ -594,6 +595,30 @@ function statusText() {
     `🕐 Waktu server: ${now} WIB\n\n` +
     "<i>wortifu 2026</i>"
   );
+}
+
+// Rekap harian: fetch URL API (GAS) lalu kirim via bot lain ke grup.
+async function checkRekapHarian(env) {
+  if (!env.LOGS) return;
+  const cfgRaw = await env.LOGS.get("config:rekap").catch(() => null);
+  if (!cfgRaw) return;
+  const cfg = JSON.parse(cfgRaw);
+  const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Jakarta" }));
+  const hhmm = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+  if (hhmm < cfg.jam) return;
+  const today = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
+  const flag = "rekap:sent:" + today;
+  if (await env.LOGS.get(flag).catch(() => null)) return;
+  const res = await fetch(cfg.apiUrl, { headers: { "user-agent": "wortifubot/1.0" } });
+  const text = (await res.text()).trim();
+  if (!res.ok || !text) throw new Error("API rekap HTTP " + res.status);
+  const sent = await fetch("https://api.telegram.org/bot" + cfg.token + "/sendMessage", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: cfg.groupId, text: text.slice(0, 4000), parse_mode: "HTML" }),
+  }).then((r) => r.json()).catch((e) => ({ ok: false, description: String(e) }));
+  if (!sent.ok) throw new Error("sendMessage rekap gagal: " + (sent.description || "?"));
+  await env.LOGS.put(flag, "1", { expirationTtl: 172800 });
 }
 
 let rdapBootstrap = null;
@@ -1507,6 +1532,18 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
 
   async function moderation(msg, action, argText) {
     const chatId = msg.chat.id;
+    if (action === "purge" && msg.chat.type === "private") {
+      const n = Math.min(50, Math.max(0, parseInt(argText, 10) || 0));
+      if (!n) return reply(chatId, "🧹 Format: <code>.purge 5</code> — hapus 5 pesan terakhir di chat ini (maks 50).");
+      const ids = [];
+      for (let i = 1; i <= n; i++) ids.push(msg.message_id - i);
+      ids.push(msg.message_id);
+      const bulk = await tg("deleteMessages", { chat_id: chatId, message_ids: ids }).catch(() => null);
+      if (!bulk?.ok) {
+        for (const id of ids) await tg("deleteMessage", { chat_id: chatId, message_id: id }).catch(() => null);
+      }
+      return reply(chatId, "🧹 " + n + " pesan terakhir dihapus.");
+    }
     if (msg.chat.type !== "group" && msg.chat.type !== "supergroup")
       return reply(chatId, "🛡️ Perintah moderasi hanya untuk grup.");
     if (action === "purge") {
@@ -2847,6 +2884,31 @@ export async function handleUpdate(update, env, fetchFn = fetch) {
           return reply(chatId, "📍 <b>Geocode</b>\n\nCara pakai:\n1. Kirim lokasi (tombol 📎 → Location) → bot membalas alamat lengkapnya\n2. Cari tempat: <code>.geocode alun-alun kediri</code> → bot mengirim titik lokasinya");
         return geocodeSearch(msg, rest);
       }
+      case "/cekgempa": {
+        try {
+          const res = await fetch("https://data.bmkg.go.id/DataMKG/TEWS/autogempa.json", { headers: { "user-agent": "wortifubot/1.0" } });
+          if (!res.ok) throw new Error("BMKG HTTP " + res.status);
+          const g = (await res.json())?.Infogempa?.gempa;
+          if (!g) throw new Error("data gempa kosong");
+          const rows = [
+            ["Magnitude", "M " + g.Magnitude],
+            ["Wilayah", g.Wilayah],
+            ["Waktu", g.Tanggal + ", " + g.Jam],
+            ["Kedalaman", g.Kedalaman],
+            ["Koordinat", g.Lintang + ", " + g.Bujur],
+            ["Potensi", g.Potensi],
+          ];
+          if (g.Dirasakan) rows.push(["Dirasakan", g.Dirasakan]);
+          const html = "<p>🌋 <b>Gempa Terbaru BMKG</b></p><table border=\"1\">" +
+            rows.map(([k, v]) => "<tr><td>" + k + "</td><td>" + v + "</td></tr>").join("") +
+            "</table><p>Sumber: BMKG</p>";
+          const fallback = "🌋 Gempa Terbaru BMKG\n" + rows.map(([k, v]) => k + ": " + v).join("\n") + "\nSumber: BMKG";
+          return sendRich(chatId, msg.message_id, html, fallback);
+        } catch (e) {
+          return reply(chatId, "❌ Gagal ambil data gempa BMKG: " + String(e.message || e));
+        }
+      }
+
       case "/cekdomain": {
         const domain = (args[0] || "").replace(/^https?:\/\//, "").split("/")[0].toLowerCase();
         if (!domain || !domain.includes("."))
@@ -4162,8 +4224,8 @@ function jsonResponse(obj, status = 200) {
 export default {
   async scheduled(event, env, ctx) {
     // Cron tiap 5 menit: alert kalau Mikrotik berhenti push.
-    if (ctx?.waitUntil) ctx.waitUntil(Promise.all([checkMikrotikOffline(env).catch(() => {}), checkLiburReminder(env).catch(() => {})]));
-    else await Promise.all([checkMikrotikOffline(env).catch(() => {}), checkLiburReminder(env).catch(() => {})]);
+    if (ctx?.waitUntil) ctx.waitUntil(Promise.all([checkMikrotikOffline(env).catch(() => {}), checkLiburReminder(env).catch(() => {}), checkRekapHarian(env).catch(() => {})]));
+    else await Promise.all([checkMikrotikOffline(env).catch(() => {}), checkLiburReminder(env).catch(() => {}), checkRekapHarian(env).catch(() => {})]);
   },
 
   async fetch(request, env, ctx) {
@@ -4212,6 +4274,62 @@ async function handleFetch(request, env, ctx) {
         tspans +
         '<text x="592" y="' + (height - 24) + '" fill="#8D7FA8" font-family="sans-serif" font-size="18" text-anchor="end">@wortifubot</text></svg>';
       return new Response(svg, { headers: { "content-type": "image/svg+xml" } });
+    }
+
+    if (url.pathname === "/setup-rekap-bot") {
+      if (!env.WEBHOOK_SECRET || url.searchParams.get("key") !== env.WEBHOOK_SECRET)
+        return new Response("unauthorized", { status: 401 });
+      if (request.method === "POST") {
+        const form = await request.formData().catch(() => null);
+        const cfg = {
+          token: (form?.get("token") || "").toString().trim(),
+          chatId: (form?.get("chatId") || "").toString().trim(),
+        };
+        if (!cfg.token || !cfg.chatId) return new Response("token dan chat ID wajib diisi", { status: 400 });
+        await env.LOGS.put("config:rekap_bot", JSON.stringify(cfg));
+        return new Response("Token bot rekap + chat ID tersimpan.", { headers: { "content-type": "text/plain; charset=utf-8" } });
+      }
+      return new Response('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Setup Bot Rekap</title><body style="font-family:sans-serif;padding:20px;background:#0d1117;color:#e6edf3"><h3>Setup Bot Rekap</h3><form method="post"><label>Token bot lain</label><input name="token" type="password" style="width:100%;padding:12px;margin:6px 0 14px" autocomplete="off"><label>Chat ID tujuan</label><input name="chatId" placeholder="95344878" style="width:100%;padding:12px;margin:6px 0 14px"><button style="padding:12px 20px;background:#238636;color:#fff;border:0">Simpan</button></form></body>', { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+    if (request.method === "POST" && url.pathname === "/rekap-send") {
+      if (!env.WEBHOOK_SECRET || url.searchParams.get("key") !== env.WEBHOOK_SECRET)
+        return jsonResponse({ ok: false, error: "unauthorized" }, 401);
+      const cfgRaw = await env.LOGS.get("config:rekap_bot").catch(() => null);
+      if (!cfgRaw) return jsonResponse({ ok: false, error: "config:rekap_bot belum dipasang" }, 400);
+      const cfg = JSON.parse(cfgRaw);
+      const body = await request.json().catch(() => ({}));
+      const text = String(body.text || "").slice(0, 4000);
+      if (!text) return jsonResponse({ ok: false, error: "text kosong" }, 400);
+      const sent = body.richHtml
+        ? await fetch("https://api.telegram.org/bot" + cfg.token + "/sendRichMessage", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ chat_id: body.chatId || cfg.chatId, rich_message: { html: String(body.richHtml).slice(0, 8000) } }),
+          }).then((r) => r.json()).catch((e) => ({ ok: false, description: String(e) }))
+        : await fetch("https://api.telegram.org/bot" + cfg.token + "/sendMessage", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ chat_id: body.chatId || cfg.chatId, text, parse_mode: "HTML" }),
+          }).then((r) => r.json()).catch((e) => ({ ok: false, description: String(e) }));
+      return jsonResponse(sent, sent.ok ? 200 : 502);
+    }
+
+    if (url.pathname === "/setup-rekap") {
+      if (!env.WEBHOOK_SECRET || url.searchParams.get("key") !== env.WEBHOOK_SECRET)
+        return new Response("unauthorized", { status: 401 });
+      if (request.method === "POST") {
+        const form = await request.formData().catch(() => null);
+        const cfg = {
+          token: (form?.get("token") || "").toString().trim(),
+          groupId: (form?.get("groupId") || "").toString().trim(),
+          apiUrl: (form?.get("apiUrl") || "").toString().trim(),
+          jam: (form?.get("jam") || "21:00").toString().trim(),
+        };
+        if (!cfg.token || !cfg.groupId || !cfg.apiUrl) return new Response("token, ID grup, dan URL API wajib diisi", { status: 400 });
+        await env.LOGS.put("config:rekap", JSON.stringify(cfg));
+        return new Response("Rekap harian tersimpan. Terkirim tiap hari jam " + cfg.jam + " WIB.", { headers: { "content-type": "text/plain; charset=utf-8" } });
+      }
+      return new Response('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Setup Rekap Harian</title><body style="font-family:sans-serif;padding:20px;background:#0d1117;color:#e6edf3"><h3>Setup Rekap Harian</h3><form method="post"><label>Token bot lain</label><input name="token" type="password" style="width:100%;padding:12px;margin:6px 0 14px" autocomplete="off"><label>ID grup</label><input name="groupId" placeholder="-100..." style="width:100%;padding:12px;margin:6px 0 14px"><label>URL API rekap (GAS)</label><input name="apiUrl" placeholder="https://script.google.com/..." style="width:100%;padding:12px;margin:6px 0 14px"><label>Jam kirim (WIB)</label><input name="jam" value="21:00" style="width:100%;padding:12px;margin:6px 0 14px"><button style="padding:12px 20px;background:#238636;color:#fff;border:0">Simpan</button></form></body>', { headers: { "content-type": "text/html; charset=utf-8" } });
     }
 
     if (url.pathname === "/setup-ocr-key") {
@@ -4328,12 +4446,18 @@ async function handleFetch(request, env, ctx) {
         return jsonResponse({ ok: false, error: "unauthorized" }, 401);
       const payload = await request.json().catch(() => null);
       const text = (payload?.text || "").toString().slice(0, 4000);
-      if (!text) return jsonResponse({ ok: false, error: "text kosong" }, 400);
-      const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chat_id: ADMIN_IDS[0], text }),
-      });
+      if (!text && !payload?.richHtml) return jsonResponse({ ok: false, error: "text kosong" }, 400);
+      const res = payload?.richHtml
+        ? await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendRichMessage`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ chat_id: ADMIN_IDS[0], rich_message: { html: String(payload.richHtml).slice(0, 8000) } }),
+          })
+        : await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ chat_id: ADMIN_IDS[0], text }),
+          });
       const data = await res.json().catch(() => ({}));
       return jsonResponse({ ok: !!data.ok }, data.ok ? 200 : 502);
     }
